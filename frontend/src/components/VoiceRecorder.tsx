@@ -14,7 +14,6 @@ export default function VoiceRecorder({
   const [isRecording, setIsRecording] = useState(false)
   const [isProcessing, setIsProcessing] = useState(false)
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null)
-  const audioRef = useRef<HTMLAudioElement | null>(null)
   const chunksRef = useRef<Blob[]>([])
 
   useEffect(() => {
@@ -23,7 +22,7 @@ export default function VoiceRecorder({
         mediaRecorder.stop()
       }
     }
-  }, [])
+  }, [mediaRecorder])
 
   const startRecording = async () => {
     try {
