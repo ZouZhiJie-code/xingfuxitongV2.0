@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 
 interface VoiceRecorderProps {
   onRecordingChange: (isRecording: boolean) => void
@@ -13,91 +13,104 @@ export default function VoiceRecorder({
 }: VoiceRecorderProps) {
   const [isRecording, setIsRecording] = useState(false)
   const [isProcessing, setIsProcessing] = useState(false)
-  const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null)
-  const chunksRef = useRef<Blob[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [supportSpeechAPI, setSupportSpeechAPI] = useState(false)
+
+  const recognitionRef = useRef<any>(null)
 
   useEffect(() => {
-    return () => {
-      if (mediaRecorder && mediaRecorder.state === 'recording') {
-        mediaRecorder.stop()
-      }
-    }
-  }, [mediaRecorder])
+    // 检查浏览器是否支持 Web Speech API
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+    if (SpeechRecognition) {
+      setSupportSpeechAPI(true)
+      recognitionRef.current = new SpeechRecognition()
 
-  const startRecording = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const recorder = new MediaRecorder(stream)
-      chunksRef.current = []
+      // 配置识别器
+      recognitionRef.current.continuous = false
+      recognitionRef.current.interimResults = true
+      recognitionRef.current.lang = 'zh-CN'
 
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) {
-          chunksRef.current.push(e.data)
+      // 识别结果
+      recognitionRef.current.onresult = (event: any) => {
+        const results = event.results
+        const lastResult = results[results.length - 1]
+        const transcript = lastResult[0].transcript.trim()
+
+        if (lastResult.isFinal && transcript) {
+          console.log('Recognized:', transcript)
+          onTranscript(transcript)
+          setIsRecording(false)
+          onRecordingChange(false)
+          setIsProcessing(false)
         }
       }
 
-      recorder.onstop = async () => {
-        const blob = new Blob(chunksRef.current, { type: 'audio/webm' })
-        await processAudio(blob)
-        stream.getTracks().forEach(track => track.stop())
+      // 错误处理
+      recognitionRef.current.onerror = (event: any) => {
+        console.error('Speech error:', event.error)
+        setError('识别错误: ' + event.error)
+        setIsRecording(false)
+        onRecordingChange(false)
+        setIsProcessing(false)
       }
 
-      recorder.start()
-      setMediaRecorder(recorder)
-      setIsRecording(true)
-      onRecordingChange(true)
-    } catch (error) {
-      console.error('Failed to start recording:', error)
+      // 结束
+      recognitionRef.current.onend = () => {
+        console.log('Recognition ended')
+        setIsRecording(false)
+        onRecordingChange(false)
+        setIsProcessing(false)
+      }
     }
-  }
 
-  const stopRecording = () => {
-    if (mediaRecorder && mediaRecorder.state === 'recording') {
-      mediaRecorder.stop()
-      setIsRecording(false)
-      onRecordingChange(false)
+    return () => {
+      if (recognitionRef.current) {
+        recognitionRef.current.stop()
+      }
     }
-  }
+  }, [onRecordingChange, onTranscript])
 
-  const processAudio = async (audioBlob: Blob) => {
+  const startRecording = async () => {
+    if (!supportSpeechAPI) {
+      setError('浏览器不支持语音识别，请使用 Chrome 或 Edge')
+      return
+    }
+
+    setError(null)
     setIsProcessing(true)
 
     try {
-      const formData = new FormData()
-      formData.append('audio', audioBlob, 'recording.webm')
-
-      const response = await fetch('/api/speech/transcribe', {
-        method: 'POST',
-        body: formData
-      })
-
-      if (!response.ok) {
-        throw new Error('Transcription failed')
-      }
-
-      const data = await response.json()
-      onTranscript(data.text)
-    } catch (error) {
-      console.error('Transcription error:', error)
-    } finally {
+      console.log('Starting speech recognition...')
+      recognitionRef.current.start()
+      setIsRecording(true)
+      onRecordingChange(true)
+    } catch (err) {
+      console.error('Failed to start:', err)
+      setError('启动失败，请重试')
       setIsProcessing(false)
     }
   }
 
-  const toggleRecording = () => {
-    if (isRecording) {
-      stopRecording()
-    } else {
-      startRecording()
+  const stopRecording = () => {
+    if (recognitionRef.current && isRecording) {
+      recognitionRef.current.stop()
     }
+  }
+
+  if (!supportSpeechAPI) {
+    return (
+      <div className="flex items-center gap-2">
+        <span className="text-red-500 text-sm">浏览器不支持语音识别</span>
+      </div>
+    )
   }
 
   return (
     <div className="flex items-center gap-3">
       <button
-        onClick={toggleRecording}
+        onClick={isRecording ? stopRecording : startRecording}
         disabled={disabled || isProcessing}
-        className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${
+        className={`w-14 h-14 rounded-full flex items-center justify-center transition-all ${
           disabled || isProcessing
             ? 'bg-gray-300 cursor-not-allowed'
             : isRecording
@@ -106,47 +119,34 @@ export default function VoiceRecorder({
         }`}
       >
         {isProcessing ? (
-          <svg className="w-5 h-5 text-white animate-spin" viewBox="0 0 24 24">
-            <circle
-              className="opacity-25"
-              cx="12"
-              cy="12"
-              r="10"
-              stroke="currentColor"
-              strokeWidth="4"
-              fill="none"
-            />
-            <path
-              className="opacity-75"
-              fill="currentColor"
-              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-            />
+          <svg className="w-6 h-6 text-white animate-spin" viewBox="0 0 24 24">
+            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+          </svg>
+        ) : isRecording ? (
+          <svg className="w-6 h-6 text-white" viewBox="0 0 24 24">
+            <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
           </svg>
         ) : (
-          <svg
-            className="w-5 h-5 text-white"
-            fill="currentColor"
-            viewBox="0 0 24 24"
-          >
-            {isRecording ? (
-              <rect x="6" y="6" width="12" height="12" rx="2" />
-            ) : (
-              <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3z" />
-            )}
+          <svg className="w-6 h-6 text-white" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3z" />
             <path d="M17 11c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z" />
           </svg>
         )}
       </button>
 
-      {!disabled && (
-        <span className="text-sm text-gray-500">
+      <div className="flex flex-col">
+        <span className="text-sm text-gray-600">
           {isProcessing
-            ? '处理中...'
+            ? '请说话...'
             : isRecording
-            ? '点击停止'
+            ? '识别中，松开结束'
             : '点击说话'}
         </span>
-      )}
+        {error && (
+          <span className="text-xs text-red-500">{error}</span>
+        )}
+      </div>
     </div>
   )
 }
